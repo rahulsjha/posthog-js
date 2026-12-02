@@ -133,7 +133,7 @@ function renderer(app, project) {
  * exactly one of the map, `utils` and `hidden`. `next` lists labels that only the next major has, and a
  * next major's page doesn't check that the other labels exist.
  */
-function capabilityMap(labels, caps, current, declared) {
+function capabilityMap(labels, caps, current, declaredTypes) {
     const file = JSON.parse(fs.readFileSync(path.join(docsDir, 'capabilities.json'), 'utf8'))
     const { utils, hidden, next, ...mapped } = file
     const problems = []
@@ -141,8 +141,8 @@ function capabilityMap(labels, caps, current, declared) {
     const listed = [...Object.keys(mapped), ...utils, ...hidden]
     for (const label of listed) {
         if (listed.indexOf(label) !== listed.lastIndexOf(label)) fail(`${label} is listed more than once`)
-        if (current && !labels.includes(label) && !declared.includes(label) && !next.includes(label))
-            fail(`no symbol for ${label}`)
+        const isType = Object.hasOwn(mapped, label) && declaredTypes.includes(label)
+        if (current && !labels.includes(label) && !isType && !next.includes(label)) fail(`no symbol for ${label}`)
     }
     for (const [label, slug] of Object.entries(mapped)) if (!caps[slug]) fail(`${label}: ${slug} isn't in sdk-specs`)
     for (const label of labels) if (!listed.includes(label)) fail(`map ${label}, or add it to utils or hidden`)
@@ -150,7 +150,7 @@ function capabilityMap(labels, caps, current, declared) {
         process.stderr.write(problems.join('\n') + '\n')
         process.exit(1)
     }
-    return { mapped, hidden }
+    return { mapped, hidden, next }
 }
 
 function reference(app, project, caps, current) {
@@ -177,8 +177,8 @@ function reference(app, project, caps, current) {
         r.parent !== main ? r.name : r.kind === Kind.Constructor ? 'new PostHog(...)' : `PostHog.${r.name}`
     const all = [...members, ...others]
     const labels = all.map(labelOf)
-    const declared = project.getReflectionsByKind(TYPE_KINDS).map((t) => t.name)
-    const { mapped, hidden } = capabilityMap(labels, caps, current, declared)
+    const declaredTypes = project.getReflectionsByKind(TYPE_KINDS).map((t) => t.name)
+    const { mapped, hidden, next } = capabilityMap(labels, caps, current, declaredTypes)
     const shown = all.filter((r) => !hidden.includes(labelOf(r)))
     // Types: every exported type, every type a shown symbol mentions, and what those mention in turn.
     // PostHog's base classes are left out, because their members are already PostHog's.
@@ -202,6 +202,13 @@ function reference(app, project, caps, current) {
     const mappedTypes = Object.keys(mapped).flatMap((label) =>
         labels.includes(label) ? [] : (byName.get(label) ?? [])
     )
+    // A mapped type that the page doesn't render, such as a base class of PostHog, would show nowhere.
+    for (const label of Object.keys(mapped)) {
+        if (current && !labels.includes(label) && !byName.has(label) && !next.includes(label)) {
+            process.stderr.write(`docs/capabilities.json: ${label} is a type that the page doesn't render\n`)
+            process.exit(1)
+        }
+    }
     const out = []
     for (const [slug, title] of Object.entries(caps)) {
         const tagged = [...shown, ...mappedTypes].filter((r) => mapped[labelOf(r)] === slug)
