@@ -1041,6 +1041,6 @@ describe('minimal $feature_flag_called events', () => {
         expect(event.properties).not.toHaveProperty('$feature/test-flag')
         expect(event.properties).not.toHaveProperty('$active_feature_flags')
         expect(event.properties).not.toHaveProperty('$used_bootstrap_value')
-        expect(event.properties).not.toHaveProperty('$raw_user_agent')
+        expect(event.properties).not.toHaveProperty('$browser_language')
     })
 })
