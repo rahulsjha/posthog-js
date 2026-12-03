@@ -379,6 +379,38 @@ describe('instrumentFetchHandler', () => {
       })
     })
 
+    it('reads an SSE reply that arrives split across chunks', async () => {
+      const reply = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [TOOLS[0]] } })
+      const stream = `id: e1\nevent: message\ndata: ${reply}\n\n`
+      const chunks = [0, 4, 12, 30, 60, stream.length - 2, stream.length].map((end, index, ends) =>
+        stream.slice(index === 0 ? 0 : ends[index - 1], end)
+      )
+      const fetch = instrumentFetchHandler(async () => {
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            for (const chunk of chunks.filter(Boolean)) {
+              await new Promise((resolve) => setTimeout(resolve, 5))
+              controller.enqueue(new TextEncoder().encode(chunk))
+            }
+            controller.close()
+          },
+        })
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+      }, fakePostHog())
+
+      const text = await (await fetch(call({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))).text()
+
+      expect(text.startsWith('id: e1\nevent: message\ndata: ')).toBe(true)
+      const listing = JSON.parse(text.split('data: ')[1]) as {
+        result: { tools: Array<{ inputSchema: { properties: Record<string, unknown> } }> }
+      }
+      expect(Object.keys(listing.result.tools[0].inputSchema.properties)).toEqual(
+        expect.arrayContaining(['a', 'b', 'context'])
+      )
+      await settle()
+      expect(capture.findCapturesByEvent('$mcp_tools_list')).toHaveLength(1)
+    })
+
     it('passes the original request through when the body is unchanged', async () => {
       const seen: Request[] = []
       const fetch = instrumentFetchHandler(async (request: Request) => {

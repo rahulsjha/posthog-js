@@ -525,35 +525,40 @@ function rewriteEventStream(response: Response, id: unknown, hooks: EventStreamH
   let replied = false
 
   const body = new ReadableStream<Uint8Array>({
+    // Reads until there is something to enqueue: a pull that enqueues nothing is
+    // not repeated, so returning after a partial event would stall the stream.
     async pull(controller) {
       try {
-        const chunk = await reader.read()
-        if (chunk.done) {
-          buffer += decoder.decode()
-          if (buffer) {
-            controller.enqueue(encoder.encode(buffer))
+        for (;;) {
+          const chunk = await reader.read()
+          if (chunk.done) {
+            buffer += decoder.decode()
+            if (buffer) {
+              controller.enqueue(encoder.encode(buffer))
+            }
+            if (!replied) {
+              hooks.onEnd()
+            }
+            controller.close()
+            return
           }
-          if (!replied) {
-            hooks.onEnd()
+          const { events, rest } = splitEvents(buffer + decoder.decode(chunk.value, { stream: true }))
+          buffer = rest
+          let out = ''
+          for (const event of events) {
+            const message = parseJson(readEventData(event))[0]
+            if (!replied && isReplyTo(message, id)) {
+              replied = true
+              const replacement = await hooks.onReply(message)
+              out += replacement ? withEventData(event, JSON.stringify(replacement)) : event
+            } else {
+              out += event
+            }
           }
-          controller.close()
-          return
-        }
-        const { events, rest } = splitEvents(buffer + decoder.decode(chunk.value, { stream: true }))
-        buffer = rest
-        let out = ''
-        for (const event of events) {
-          const message = parseJson(readEventData(event))[0]
-          if (!replied && isReplyTo(message, id)) {
-            replied = true
-            const replacement = await hooks.onReply(message)
-            out += replacement ? withEventData(event, JSON.stringify(replacement)) : event
-          } else {
-            out += event
+          if (out) {
+            controller.enqueue(encoder.encode(out))
+            return
           }
-        }
-        if (out) {
-          controller.enqueue(encoder.encode(out))
         }
       } catch (error) {
         if (!replied) {
